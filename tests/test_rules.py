@@ -2,19 +2,17 @@ import logging
 
 import psycopg
 import pytest
-from opentelemetry import metrics
-from opentelemetry.sdk.metrics import MeterProvider
-from opentelemetry.sdk.metrics.export import InMemoryMetricReader
 
+import pay_recon_job
 from pay_recon_job import check, main
 from pay_recon_job.rules import RULES
 
-E2E_1 = "E1234567820261214153000abcdefghij1"
+BROKEN = {"0_quebrada": "SELECT count(*) FROM ledger.nao_existe", **RULES}
 
 
-def violations(recon_url):
-    with psycopg.connect(recon_url) as conn:
-        return {rule: n for rule, n in check(conn).items() if n}
+def violations(url):
+    with psycopg.connect(url) as conn:
+        return {rule: n for rule, n in check(conn).items() if n != 0}
 
 
 def test_baseline_breaks_no_rule(admin, recon_url):
@@ -44,11 +42,13 @@ def test_rule_2_zero_available_is_fine(admin, recon_url):
     assert violations(recon_url) == {}
 
 
-def test_rule_3_posted_equals_entries(admin, recon_url):
-    admin.execute("UPDATE ledger.account SET posted_cents = posted_cents + 1")
+@pytest.mark.parametrize("delta", [1, -1])
+def test_rule_3_posted_equals_entries(admin, recon_url, delta):
+    admin.execute("UPDATE ledger.account SET posted_cents = posted_cents + %s", [delta])
     admin.execute(
-        "UPDATE query.account SET posted_cents = posted_cents + 1,"
-        " available_cents = available_cents + 1"
+        "UPDATE query.account SET posted_cents = posted_cents + %s,"
+        " available_cents = available_cents + %s",
+        [delta, delta],
     )
     assert violations(recon_url) == {"3_lancado_igual_lancamentos": 1}
 
@@ -75,6 +75,15 @@ def test_rule_4_open_reservation_with_debit(admin, recon_url):
     assert violations(recon_url)["4_reserva_termina_uma_vez"] == 1
 
 
+def test_rule_4_settled_reservation_without_debit(admin, recon_url):
+    # Agora: as regras 5 e 6 ainda não olham esta mudança.
+    admin.execute(
+        "UPDATE ledger.reservation SET state = 'SETTLED', finished_at = now()"
+        " WHERE payment_id = 'pay-2'"
+    )
+    assert violations(recon_url) == {"4_reserva_termina_uma_vez": 1}
+
+
 @pytest.mark.parametrize(
     ("remove", "expected"),
     [
@@ -97,13 +106,22 @@ def test_rule_5_settled_on_three_sides(admin, recon_url, remove, expected):
     assert violations(recon_url) == expected
 
 
-def test_rule_6_read_model_equals_ledger(admin, recon_url):
-    admin.execute("UPDATE query.account SET available_cents = available_cents - 1")
+@pytest.mark.parametrize(
+    "change",
+    [
+        "UPDATE query.account SET available_cents = available_cents - 1",
+        "UPDATE query.account SET posted_cents = posted_cents - 1",
+        "DELETE FROM query.account",
+    ],
+)
+def test_rule_6_read_model_equals_ledger(admin, recon_url, change):
+    admin.execute(change)
     assert violations(recon_url) == {"6_leitura_igual_ledger": 1}
 
 
-def test_rule_6_missing_read_model(admin, recon_url):
-    admin.execute("DELETE FROM query.account")
+def test_rule_6_account_without_activity(admin, recon_url):
+    # Sem lançamento nem reserva, a conta não tem idade: conta como antiga.
+    admin.execute("INSERT INTO ledger.account VALUES ('acc-2', 0, 1)")
     assert violations(recon_url) == {"6_leitura_igual_ledger": 1}
 
 
@@ -112,19 +130,19 @@ def test_rules_5_and_6_ignore_records_younger_than_60s(admin, recon_url):
     admin.execute(
         "INSERT INTO command.payment VALUES ('pay-3', 'E3', 'SETTLED', now())"
     )
-    # Reserva efetivada há 59 s, sem o comando saber; extrato do SPI sem nenhum dos dois.
+    # Reserva efetivada há 50 s, sem o comando saber; extrato do SPI sem nenhum dos dois.
     admin.execute(
         "INSERT INTO ledger.reservation VALUES"
-        " ('pay-4', 'acc-1', 10, 'SETTLED', now() - interval '2 min', now() - interval '59 s')"
+        " ('pay-4', 'acc-1', 10, 'SETTLED', now() - interval '2 min', now() - interval '50 s')"
     )
     admin.execute(
         "INSERT INTO ledger.entry VALUES"
-        " ('settle-pay-4', 'acc-1', 'pay-4', -10, now() - interval '59 s'),"
-        " ('settle-pay-4', 'internal:spi', 'pay-4', 10, now() - interval '59 s')"
+        " ('settle-pay-4', 'acc-1', 'pay-4', -10, now() - interval '50 s'),"
+        " ('settle-pay-4', 'internal:spi', 'pay-4', 10, now() - interval '50 s')"
     )
     admin.execute("UPDATE ledger.account SET posted_cents = posted_cents - 10")
     admin.execute(
-        "INSERT INTO spi_sim.statement VALUES ('E5', 10, now() - interval '59 s')"
+        "INSERT INTO spi_sim.statement VALUES ('E5', 10, now() - interval '50 s')"
     )
     assert violations(recon_url) == {}
 
@@ -134,11 +152,34 @@ def test_recon_role_is_read_only(admin, recon_url):
         conn.execute("DELETE FROM ledger.entry")
 
 
+def test_check_is_read_only_even_for_a_writer(admin, admin_url, monkeypatch):
+    rules = {
+        "escrita": "WITH d AS (DELETE FROM ledger.entry RETURNING 1) SELECT count(*) FROM d"
+    }
+    monkeypatch.setattr(pay_recon_job, "RULES", rules)
+    assert violations(admin_url) == {"escrita": None}
+    assert admin.execute("SELECT count(*) FROM ledger.entry").fetchone() == (4,)
+
+
+def test_broken_rule_does_not_hide_the_others(admin, recon_url, monkeypatch, caplog):
+    monkeypatch.setattr(pay_recon_job, "RULES", BROKEN)
+    admin.execute("DELETE FROM query.account")
+    assert violations(recon_url) == {"0_quebrada": None, "6_leitura_igual_ledger": 1}
+    assert "rule=0_quebrada error=UndefinedTable" in caplog.text
+
+
+def gauges(reader):
+    data = reader.get_metrics_data().resource_metrics[0].scope_metrics[0].metrics
+    return {
+        (metric.name, point.attributes["rule"]): point.value
+        for metric in data
+        for point in metric.data.data_points
+    }
+
+
 def test_main_reports_each_rule_and_fails_on_violation(
-    admin, recon_url, monkeypatch, caplog
+    admin, recon_url, monkeypatch, caplog, metric_reader
 ):
-    reader = InMemoryMetricReader()
-    metrics.set_meter_provider(MeterProvider(metric_readers=[reader]))
     monkeypatch.setenv("DATABASE_URL", recon_url)
     caplog.set_level(logging.INFO)
     assert main() == 0
@@ -146,12 +187,16 @@ def test_main_reports_each_rule_and_fails_on_violation(
     assert main() == 1
     assert "rule=6_leitura_igual_ledger violations=1" in caplog.text
     assert "rule=1_transacao_soma_zero violations=0" in caplog.text
-    points = {
-        point.attributes["rule"]: point.value
-        for metric in reader.get_metrics_data()
-        .resource_metrics[0]
-        .scope_metrics[0]
-        .metrics
-        for point in metric.data.data_points
-    }
-    assert points == {rule: int(rule.startswith("6_")) for rule in RULES}
+    points = gauges(metric_reader)
+    for rule in RULES:
+        assert points["recon.violations", rule] == int(rule.startswith("6_"))
+        assert points["recon.errors", rule] == 0
+
+
+def test_main_fails_on_broken_rule(admin, recon_url, monkeypatch, metric_reader):
+    monkeypatch.setenv("DATABASE_URL", recon_url)
+    monkeypatch.setattr(pay_recon_job, "RULES", BROKEN)
+    assert main() == 1
+    points = gauges(metric_reader)
+    assert points["recon.errors", "0_quebrada"] == 1
+    assert points["recon.violations", "1_transacao_soma_zero"] == 0

@@ -6,11 +6,11 @@ Especificação: [pagamentos.md](https://github.com/open-eda-labs/pay-platform/b
 
 ## O que sai
 
-Todas as consultas rodam numa transação `REPEATABLE READ`: uma foto só do banco. Para cada regra:
+Todas as consultas rodam numa transação `REPEATABLE READ` e `READ ONLY`: uma foto só do banco. Cada regra roda num `SAVEPOINT`; uma consulta quebrada vira erro só daquela regra. Para cada regra:
 
 - uma linha de log, `rule=<regra> violations=<n>` (`ERROR` quando n > 0);
-- a métrica `recon.violations{rule="<regra>"}`, exportada por OTLP;
-- código de saída 1 se alguma regra quebrou, para o Kubernetes marcar o job como falho.
+- a métrica `recon.violations{rule="<regra>"}`, exportada por OTLP, e `recon.errors{rule="<regra>"}` (1 se a consulta falhou, com a linha `rule=<regra> error=<tipo>`);
+- código de saída 1 se alguma regra quebrou ou não rodou, para o Kubernetes marcar o job como falho.
 
 | Regra | Nome | Quebra contada |
 |---|---|---|
@@ -19,9 +19,9 @@ Todas as consultas rodam numa transação `REPEATABLE READ`: uma foto só do ban
 | 3 | `3_lancado_igual_lancamentos` | conta com saldo lançado diferente da soma dos lançamentos |
 | 4 | `4_reserva_termina_uma_vez` | reserva efetivada sem exatamente um débito, ou aberta/liberada com débito |
 | 5 | `5_liquidado_nos_tres_lados` | liquidado há mais de 60 s num lado e ausente em outro (comando, ledger, extrato do SPI) |
-| 6 | `6_leitura_igual_ledger` | conta sem mudança há mais de 60 s cuja leitura difere do ledger |
+| 6 | `6_leitura_igual_ledger` | conta sem mudança há mais de 60 s (ou sem movimento algum) cuja leitura difere do ledger |
 
-As consultas ficam todas em `src/pay_recon_job/rules.py`. As tabelas dos outros serviços nos testes (`tests/schema.sql`) são um esquema mínimo: conferir os nomes na integração.
+As consultas ficam todas em `src/pay_recon_job/rules.py`. As tabelas dos outros serviços nos testes (`tests/schema.sql`) são um esquema mínimo: conferir os nomes na integração. Os testes criam um banco descartável por sessão, mesmo com `DATABASE_URL`, e o apagam no fim.
 
 ## Comandos
 

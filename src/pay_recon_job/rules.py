@@ -4,7 +4,7 @@ Os nomes de tabela e coluna dos outros serviços são o esquema mínimo de tests
 conferir na integração (onda 2). As regras 5 e 6 ignoram registros com menos de 60 s.
 """
 
-# Disponível do ledger: lançado menos reservas abertas.
+# Disponível do ledger: lançado menos reservas abertas. Fonte única para as regras 2 e 6.
 OPEN_RESERVATIONS = """(
     SELECT coalesce(sum(r.amount_cents), 0) FROM ledger.reservation r
     WHERE r.account_id = a.id AND r.state = 'OPEN'
@@ -53,16 +53,17 @@ SELECT
        AND NOT EXISTS (SELECT FROM command.payment p
                        WHERE p.end_to_end_id = s.end_to_end_id AND p.status = 'SETTLED'))
 """,
-    # A última mudança da conta no ledger é o lançamento ou a reserva mais recente.
-    "6_leitura_igual_ledger": """
+    # A última mudança da conta é o lançamento ou a reserva mais recente; sem nenhum dos
+    # dois, a conta conta como antiga.
+    "6_leitura_igual_ledger": f"""
 SELECT count(*) FROM ledger.account a
 LEFT JOIN query.account q ON q.account_id = a.id
 WHERE (q.posted_cents, q.available_cents)
-      IS DISTINCT FROM (a.posted_cents, a.posted_cents - a.reserved_cents)
-  AND greatest(
+      IS DISTINCT FROM (a.posted_cents, a.posted_cents - {OPEN_RESERVATIONS})
+  AND coalesce(greatest(
       (SELECT max(e.booked_at) FROM ledger.entry e WHERE e.account_id = a.id),
       (SELECT max(greatest(r.created_at, r.finished_at)) FROM ledger.reservation r
        WHERE r.account_id = a.id)
-  ) < now() - interval '60 s'
+  ), '-infinity') < now() - interval '60 s'
 """,
 }

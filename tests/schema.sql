@@ -12,7 +12,6 @@ SET ROLE pay_ledger;
 CREATE TABLE ledger.account (
     id text PRIMARY KEY,
     posted_cents bigint NOT NULL,
-    reserved_cents bigint NOT NULL,
     version bigint NOT NULL
 );
 CREATE TABLE ledger.reservation (

@@ -1,7 +1,7 @@
 -- Um estado correto, com tudo gravado há 2 minutos: nenhuma regra quebra.
 TRUNCATE command.payment, ledger.account, ledger.reservation, ledger.entry, query.account,
     spi_sim.statement;
-INSERT INTO ledger.account VALUES ('acc-1', 98950, 500, 3);
+INSERT INTO ledger.account VALUES ('acc-1', 98950, 3);
 INSERT INTO ledger.entry VALUES
     ('fund-1', 'acc-1', NULL, 100000, now() - interval '2 min'),
     ('fund-1', 'internal:funding', NULL, -100000, now() - interval '2 min'),
