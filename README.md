@@ -21,7 +21,7 @@ Todas as consultas rodam numa transação `REPEATABLE READ` e `READ ONLY`: uma f
 | 5 | `5_liquidado_nos_tres_lados` | liquidado há mais de 60 s num lado e ausente em outro (comando, ledger, extrato do SPI) |
 | 6 | `6_leitura_igual_ledger` | conta sem mudança há mais de 60 s (ou sem movimento algum) cuja leitura difere do ledger |
 
-As consultas ficam todas em `src/pay_recon_job/rules.py`. As tabelas dos outros serviços nos testes (`tests/schema.sql`) são um esquema mínimo: conferir os nomes na integração. Os testes criam um banco descartável por sessão, mesmo com `DATABASE_URL`, e o apagam no fim.
+As consultas ficam todas em `src/pay_recon_job/rules.py`. As tabelas dos outros serviços nos testes (`tests/schema.sql`) seguem as migrações reais (ledger ce6b8b3; `command.payments`, com `updated_at` da migração 00003, de que a regra 5 depende; `spi_sim.statement`; `query.account`). Os testes criam um banco descartável por sessão, mesmo com `DATABASE_URL`, e o apagam no fim.
 
 ## Comandos
 

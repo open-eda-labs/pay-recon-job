@@ -1,7 +1,8 @@
 """As seis regras que o sistema confere sozinho (pagamentos.md). Cada consulta conta as quebras.
 
-Os nomes de tabela e coluna dos outros serviços são o esquema mínimo de tests/schema.sql:
-conferir na integração (onda 2). As regras 5 e 6 ignoram registros com menos de 60 s.
+Os nomes de tabela e coluna seguem as migrações reais dos serviços (tests/schema.sql). A regra 5
+depende de command.payments.updated_at (migração 00003 do pay-command-ms). As regras 5 e
+6 ignoram registros com menos de 60 s.
 """
 
 # Disponível do ledger: lançado menos reservas abertas. Fonte única para as regras 2 e 6.
@@ -35,22 +36,23 @@ WHERE (r.state = 'SETTLED')::int <> (
     WHERE e.payment_id = r.payment_id AND e.account_id = r.account_id AND e.amount_cents < 0
 )
 """,
-    # Cada lado, com mais de 60 s, precisa existir nos outros dois.
+    # Cada lado, com mais de 60 s, precisa existir nos outros dois. O id do comando é uuid; o
+    # ledger guarda o mesmo id como texto.
     "5_liquidado_nos_tres_lados": """
 SELECT
-    (SELECT count(*) FROM command.payment p
+    (SELECT count(*) FROM command.payments p
      WHERE p.status = 'SETTLED' AND p.updated_at < now() - interval '60 s'
        AND (NOT EXISTS (SELECT FROM ledger.reservation r
-                        WHERE r.payment_id = p.payment_id AND r.state = 'SETTLED')
+                        WHERE r.payment_id = p.id::text AND r.state = 'SETTLED')
             OR NOT EXISTS (SELECT FROM spi_sim.statement s
                            WHERE s.end_to_end_id = p.end_to_end_id)))
   + (SELECT count(*) FROM ledger.reservation r
      WHERE r.state = 'SETTLED' AND r.finished_at < now() - interval '60 s'
-       AND NOT EXISTS (SELECT FROM command.payment p
-                       WHERE p.payment_id = r.payment_id AND p.status = 'SETTLED'))
+       AND NOT EXISTS (SELECT FROM command.payments p
+                       WHERE p.id::text = r.payment_id AND p.status = 'SETTLED'))
   + (SELECT count(*) FROM spi_sim.statement s
      WHERE s.settled_at < now() - interval '60 s'
-       AND NOT EXISTS (SELECT FROM command.payment p
+       AND NOT EXISTS (SELECT FROM command.payments p
                        WHERE p.end_to_end_id = s.end_to_end_id AND p.status = 'SETTLED'))
 """,
     # A última mudança da conta é o lançamento ou a reserva mais recente; sem nenhum dos
